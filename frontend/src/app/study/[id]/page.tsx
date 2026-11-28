@@ -48,7 +48,7 @@ function StudySetInner() {
           </p>
         </div>
       </header>
-      <StudySession set={set} />
+      <StudySession questions={set.questions} back={{ href: "/study", label: "Back to sets" }} />
     </div>
   );
 }

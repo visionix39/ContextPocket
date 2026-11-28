@@ -119,7 +119,7 @@ export function AskPanel({ subject, placeholder }: { subject?: string; placehold
                 title={
                   result.mode === "llm"
                     ? `Generated locally by ${result.model}, grounded in your notes`
-                    : "Extractive mode: sentences pulled straight from your notes. Start Ollama for written answers."
+                    : "Extractive mode: sentences pulled straight from your notes. Connect an LLM for written answers."
                 }
               >
                 <Sparkles className="h-3 w-3" />

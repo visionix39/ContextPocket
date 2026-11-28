@@ -25,3 +25,13 @@ export function colorForSubject(subject: string): PaletteName {
   for (const ch of subject.toLowerCase()) h += ch.codePointAt(0) ?? 0;
   return PALETTE[h % PALETTE.length];
 }
+
+/** Hex values of the palette, for SVG where Tailwind classes don't reach. Keep in sync with globals.css. */
+export const PALETTE_HEX: Record<PaletteName, string> = {
+  coral: "#f28b94", aqua: "#8edce6", lavender: "#b9b4f0", sunny: "#fbd98b",
+  mint: "#8ed1b3", peach: "#fbc4a0", sky: "#a9ccf5", rose: "#f5b5d1",
+};
+
+export function hexFor(color: string): string {
+  return PALETTE_HEX[(color as PaletteName) in PALETTE_HEX ? (color as PaletteName) : "lavender"];
+}

@@ -31,7 +31,7 @@ def test_health_empty(client):
     body = r.json()
     assert body["documents"] == 0
     assert body["embedding_backend"] == "hash"
-    assert body["ollama_available"] is False
+    assert body["llm_available"] is False
 
 
 def test_upload_search_ask_delete_roundtrip(client):

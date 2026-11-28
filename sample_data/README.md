@@ -15,4 +15,11 @@ Load them into a running backend with:
 cd backend && .venv/bin/python scripts/seed.py
 ```
 
-Later milestones add `eval/` with a question-answer set for measuring retrieval quality.
+## Evaluation set
+
+`backend/eval/retrieval_eval.jsonl` has 33 questions over these notes (14 fundamentals,
+11 CNN / regularisation, 8 agents). It lives inside `backend/` so it ships with the API
+wherever it is deployed. Each line names a short `expect_phrase` that a relevant passage
+must contain, the note file as a fallback, and a short gold answer. `POST /eval/retrieval`
+and `backend/scripts/evaluate.py` score the app's search against it (Hit@k, MRR). Add
+items freely: any line starting with `#` is ignored.

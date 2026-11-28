@@ -1,8 +1,8 @@
-"""Document ingestion: store file -> parse -> chunk -> embed -> index."""
+"""Document ingestion: parse -> chunk -> embed -> store (text and vector together)."""
 from __future__ import annotations
 
+import logging
 import re
-import shutil
 import uuid
 from pathlib import Path
 
@@ -10,10 +10,12 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..models import Chunk, Document
+from . import vectorstore
 from .chunking import chunk_blocks
 from .embeddings import get_embedder
-from .parsing import detect_file_type, parse_file
-from .vectorstore import get_vector_store
+from .parsing import detect_file_type, parse_bytes
+
+log = logging.getLogger("contextpocket.ingest")
 
 # Pastel palette matching the dashboard cards.
 PALETTE = ["coral", "aqua", "lavender", "sunny", "mint", "peach", "sky", "rose"]
@@ -32,15 +34,20 @@ def title_from_filename(filename: str) -> str:
     return stem[:1].upper() + stem[1:] if stem else filename
 
 
-def _store_upload(src: Path | bytes, filename: str) -> Path:
+def _store_upload(content: bytes, filename: str) -> str:
+    """Keep a copy of the original file for the student. Best effort only: the text
+    and embeddings in the database are all the app needs, and a serverless host may
+    offer nothing more durable than /tmp."""
     settings = get_settings()
     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", filename)
     dest = settings.uploads_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
-    if isinstance(src, bytes):
-        dest.write_bytes(src)
-    else:
-        shutil.copyfile(src, dest)
-    return dest
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(content)
+    except OSError as exc:
+        log.warning("Could not keep a copy of %s: %s", filename, exc)
+        return ""
+    return str(dest)
 
 
 def ingest_bytes(
@@ -53,12 +60,11 @@ def ingest_bytes(
 ) -> Document:
     file_type = detect_file_type(filename)
     subject = (subject or "General").strip() or "General"
-    stored = _store_upload(content, filename)
 
     doc = Document(
         title=(title or title_from_filename(filename)).strip(),
         filename=filename,
-        stored_path=str(stored),
+        stored_path=_store_upload(content, filename),
         file_type=file_type,
         subject=subject,
         color=pick_color(subject),
@@ -67,20 +73,19 @@ def ingest_bytes(
     db.add(doc)
     db.commit()
     db.refresh(doc)
+    doc_id, stored_path = doc.id, doc.stored_path
 
     try:
-        _process(db, doc)
+        _process(db, doc, content)
     except Exception:
-        # Nothing useful to keep: drop the row, its chunks and the stored file so
-        # the library never shows half-ingested entries. The API reports the error.
+        # Nothing useful to keep: drop the row (its chunks cascade) and the stored copy
+        # so the library never shows half-ingested entries. The API reports the error.
         db.rollback()
-        chunk_ids = [c.id for c in db.query(Chunk.id).filter(Chunk.document_id == doc.id)]
-        if chunk_ids:
-            get_vector_store().remove(chunk_ids)
-        db.query(Chunk).filter(Chunk.document_id == doc.id).delete()
-        db.query(Document).filter(Document.id == doc.id).delete()
+        db.query(Chunk).filter(Chunk.document_id == doc_id).delete()
+        db.query(Document).filter(Document.id == doc_id).delete()
         db.commit()
-        stored.unlink(missing_ok=True)
+        if stored_path:
+            Path(stored_path).unlink(missing_ok=True)
         raise
     return doc
 
@@ -92,9 +97,9 @@ def embedding_text(chunk: Chunk) -> str:
     return chunk.text
 
 
-def _process(db: Session, doc: Document) -> None:
+def _process(db: Session, doc: Document, content: bytes) -> None:
     settings = get_settings()
-    blocks, page_count = parse_file(Path(doc.stored_path), doc.file_type)
+    blocks, page_count = parse_bytes(content, doc.file_type)
     drafts = chunk_blocks(blocks, settings.chunk_size, settings.chunk_overlap)
     if not drafts:
         raise ValueError("No readable text found in this file (is it a scanned PDF?).")
@@ -114,9 +119,9 @@ def _process(db: Session, doc: Document) -> None:
     db.flush()  # assign ids
 
     # Prefix the heading so section context is part of the embedding.
-    texts = [embedding_text(c) for c in chunks]
-    vectors = get_embedder().encode(texts)
-    get_vector_store().add([c.id for c in chunks], vectors)
+    embedder = get_embedder()
+    vectors = embedder.encode([embedding_text(c) for c in chunks])
+    vectorstore.store(db, chunks, vectors, model=embedder.name)
 
     doc.page_count = page_count
     doc.char_count = sum(len(b.text) for b in blocks)
@@ -127,24 +132,22 @@ def _process(db: Session, doc: Document) -> None:
 
 
 def delete_document(db: Session, doc: Document) -> None:
-    chunk_ids = [c.id for c in doc.chunks]
-    get_vector_store().remove(chunk_ids)
-    try:
-        Path(doc.stored_path).unlink(missing_ok=True)
-    except OSError:
-        pass
-    db.delete(doc)
+    if doc.stored_path:
+        try:
+            Path(doc.stored_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+    db.delete(doc)  # chunks (and their embeddings) cascade
     db.commit()
 
 
 def rebuild_index(db: Session) -> int:
-    """Re-embed every chunk (e.g. after switching embedding model)."""
-    store = get_vector_store()
-    store.reset()
+    """Re-embed every chunk with the current model (e.g. after switching backend)."""
+    embedder = get_embedder()
     chunks = db.query(Chunk).order_by(Chunk.id).all()
     batch = 64
     for i in range(0, len(chunks), batch):
         part = chunks[i : i + batch]
-        texts = [embedding_text(c) for c in part]
-        store.add([c.id for c in part], get_embedder().encode(texts))
+        vectorstore.store(db, part, embedder.encode([embedding_text(c) for c in part]), model=embedder.name)
+    db.commit()
     return len(chunks)

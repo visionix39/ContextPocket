@@ -8,6 +8,7 @@ from ..db import get_db
 from ..models import Chunk, Document
 from ..schemas import ChunkOut, DocumentOut, DocumentUpdate, SubjectSummary
 from ..services.ingest import delete_document, ingest_bytes, pick_color, rebuild_index
+from ..services.revision import rebuild_all
 from ..services.parsing import UnsupportedFileType
 
 router = APIRouter(prefix="/documents", tags=["documents"])
@@ -100,6 +101,7 @@ def remove_document(doc_id: int, db: Session = Depends(get_db)):
     if not doc:
         raise HTTPException(404, "Document not found")
     delete_document(db, doc)
+    rebuild_all(db)  # questions (and their attempts) went with the document
     return None
 
 

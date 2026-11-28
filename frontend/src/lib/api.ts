@@ -54,13 +54,18 @@ export type Health = {
   embedding_backend: string;
   embedding_model: string;
   embedding_dim: number | null;
-  ollama_available: boolean;
-  ollama_model: string;
+  database: "sqlite" | "postgresql" | string;
+  llm_available: boolean;
+  llm_model: string;
+  llm_provider: string; // "ollama" or the API host
   documents: number;
   chunks: number;
   index_size: number;
   question_sets: number;
   questions: number;
+  attempts: number;
+  due_today: number;
+  weak_concepts: number;
 };
 
 export type QuestionKind = "mcq" | "short" | "flashcard";
@@ -87,6 +92,8 @@ export type Question = {
   difficulty: number;
   evidence: string;
   generator: "llm" | "rules";
+  support: "supported" | "weak" | "unsupported" | null;
+  support_score: number | null;
   source: SourceRef;
 };
 
@@ -125,6 +132,172 @@ export type GradeResponse = {
   missing_terms: string[];
   reference: string;
   explanation: string | null;
+};
+
+// --- Milestone 3: adaptive revision ---------------------------------------
+
+export type Verdict = "correct" | "partial" | "missed";
+export type ConceptStatus = "new" | "weak" | "shaky" | "solid" | "mastered";
+/** 1 guessing · 2 fairly sure · 3 certain */
+export type Confidence = 1 | 2 | 3;
+
+export type AttemptRequest = {
+  question_id: number;
+  answer?: string;
+  verdict?: Verdict; // flashcards are self-rated
+  confidence?: Confidence;
+  time_ms?: number;
+};
+
+export type ConceptState = {
+  id: number;
+  subject: string;
+  concept: string;
+  status: ConceptStatus;
+  reason: string;
+  mastery: number;
+  attempts: number;
+  correct: number;
+  partial: number;
+  missed: number;
+  streak: number;
+  lapses: number;
+  overconfident: number;
+  ease: number;
+  interval_days: number;
+  repetitions: number;
+  due_at: string | null;
+  last_reviewed_at: string | null;
+  recent: Verdict[];
+  question_count: number;
+  color: string;
+};
+
+export type Schedule = {
+  quality: number;
+  interval_days: number;
+  due_at: string | null;
+  ease: number;
+  explanation: string;
+};
+
+export type AttemptOut = {
+  attempt_id: number;
+  question_id: number;
+  kind: QuestionKind;
+  verdict: Verdict;
+  score: number;
+  confidence: Confidence | null;
+  similarity: number | null;
+  coverage: number | null;
+  missing_terms: string[];
+  reference: string;
+  explanation: string | null;
+  concept: ConceptState;
+  previous_status: ConceptStatus;
+  schedule: Schedule;
+};
+
+export type QueueBucket = "weak" | "due" | "new" | "ahead";
+
+export type QueueItem = {
+  question: Question;
+  bucket: QueueBucket;
+  reason: string;
+  concept: ConceptState | null;
+};
+
+export type Queue = {
+  subject: string | null;
+  items: QueueItem[];
+  weak: number;
+  due: number;
+  new: number;
+  ahead: number;
+  total_concepts: number;
+  next_due_at: string | null;
+};
+
+export type ReviewStats = {
+  subject: string | null;
+  today_attempts: number;
+  today_correct: number;
+  streak_days: number;
+  accuracy_7d: number | null;
+  by_status: Record<ConceptStatus, number>;
+  days: { date: string; attempts: number; correct: number }[];
+  due: number;
+  weak: number;
+  new: number;
+  total_concepts: number;
+};
+
+// --- Milestone 4: concept graph & evaluation --------------------------------
+
+export type GraphNode = {
+  id: string;
+  concept: string;
+  subject: string;
+  color: string;
+  question_count: number;
+  kinds: Partial<Record<QuestionKind, number>>;
+  document_ids: number[];
+  documents: { id: number; title: string }[];
+  evidence: string;
+  status: ConceptStatus;
+  mastery: number;
+  reason: string;
+  attempts: number;
+  due_at: string | null;
+  degree: number;
+};
+
+export type GraphEdge = { source: string; target: string; weight: number; kinds: ("passage" | "mention" | "similar")[] };
+export type Graph = { subject: string | null; nodes: GraphNode[]; edges: GraphEdge[] };
+
+export type FlaggedQuestion = {
+  id: number;
+  set_id: number;
+  set_title: string;
+  kind: QuestionKind;
+  prompt: string;
+  answer: string;
+  evidence: string;
+  concept: string;
+  generator: string;
+  support: "weak" | "unsupported";
+  support_score: number;
+  document_title: string;
+};
+
+export type SupportSummary = {
+  total: number;
+  supported: number;
+  weak: number;
+  unsupported: number;
+  unchecked: number;
+  rechecked: number;
+  flagged: FlaggedQuestion[];
+};
+
+export type RetrievalItem = {
+  id: string;
+  question: string;
+  expect_phrase: string;
+  rank: number | null;
+  relevant: boolean;
+  top: { document_title: string; heading: string | null; page: number | null; score: number }[];
+};
+
+export type RetrievalEval = {
+  eval_set: string;
+  n: number;
+  k: number;
+  hit_at_1: number | null;
+  hit_at_3: number | null;
+  hit_at_k: number | null;
+  mrr: number | null;
+  items: RetrievalItem[];
 };
 
 const BASE = "/api";
@@ -200,4 +373,29 @@ export const api = {
   generateSet: (body: GenerateRequest) => postJson<QuestionSet>("/study/sets", body),
   deleteSet: (id: number) => fetch(`${BASE}/study/sets/${id}`, { method: "DELETE" }).then((r) => handle<void>(r)),
   grade: (question_id: number, answer: string) => postJson<GradeResponse>("/study/grade", { question_id, answer }),
+  recordAttempt: (body: AttemptRequest) => postJson<AttemptOut>("/review/attempts", body),
+  reviewQueue: (subject?: string, limit = 12) =>
+    fetcher<Queue>(`/review/queue?limit=${limit}${subject ? `&subject=${encodeURIComponent(subject)}` : ""}`),
+  reviewConcepts: (subject?: string) =>
+    fetcher<ConceptState[]>(`/review/concepts${subject ? `?subject=${encodeURIComponent(subject)}` : ""}`),
+  reviewStats: (subject?: string) =>
+    fetcher<ReviewStats>(`/review/stats${subject ? `?subject=${encodeURIComponent(subject)}` : ""}`),
+  graph: (subject?: string) => fetcher<Graph>(`/graph${subject ? `?subject=${encodeURIComponent(subject)}` : ""}`),
+  supportSummary: () => fetcher<SupportSummary>("/eval/support"),
+  recheckSupport: () => postJson<SupportSummary>("/eval/support", {}),
+  runRetrievalEval: (k = 5) => postJson<RetrievalEval>("/eval/retrieval", { k }),
 };
+
+/** "today", "tomorrow", "in 3 days", "2 days overdue" — relative to now, in whole days. */
+export function formatDue(iso: string | null): string {
+  if (!iso) return "not scheduled";
+  const ms = new Date(iso).getTime() - Date.now();
+  const days = Math.ceil(ms / 86_400_000);
+  if (ms <= 0 && days <= 0) {
+    const over = Math.floor(-ms / 86_400_000);
+    return over < 1 ? "today" : `${over} day${over === 1 ? "" : "s"} overdue`;
+  }
+  if (days <= 0) return "today";
+  if (days === 1) return "tomorrow";
+  return `in ${days} days`;
+}

@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session, joinedload
 
-from ..models import Chunk, Document
+from ..models import Chunk
 from ..schemas import SearchHit
+from . import vectorstore
 from .embeddings import get_embedder
-from .vectorstore import get_vector_store
 
 
 def search_chunks(
@@ -15,29 +15,20 @@ def search_chunks(
     document_ids: list[int] | None = None,
     subject: str | None = None,
 ) -> list[SearchHit]:
-    """Semantic search over chunks with optional post-filtering by document/subject.
-
-    FAISS flat index has no metadata filter, so we over-fetch and filter in SQL.
-    """
-    qvec = get_embedder().encode_query(query)
-    store = get_vector_store()
-    filtered = bool(document_ids or subject)
-    raw = store.search(qvec, k * 6 if filtered else k)
-    if not raw:
+    """Semantic search over chunks, filtered by document/subject *before* ranking."""
+    embedder = get_embedder()
+    qvec = embedder.encode_query(query)
+    ranked = vectorstore.search(db, qvec, k, model=embedder.name, subject=subject, document_ids=document_ids)
+    if not ranked:
         return []
 
-    score_by_id = {cid: s for cid, s in raw}
-    q = (
+    score_by_id = dict(ranked)
+    chunks = (
         db.query(Chunk)
         .options(joinedload(Chunk.document))
         .filter(Chunk.id.in_(list(score_by_id)))
+        .all()
     )
-    if document_ids:
-        q = q.filter(Chunk.document_id.in_(document_ids))
-    if subject:
-        q = q.join(Document).filter(Document.subject == subject)
-    chunks = q.all()
-
     hits = [
         SearchHit(
             chunk_id=c.id,
@@ -53,4 +44,4 @@ def search_chunks(
         for c in chunks
     ]
     hits.sort(key=lambda h: h.score, reverse=True)
-    return hits[:k]
+    return hits
