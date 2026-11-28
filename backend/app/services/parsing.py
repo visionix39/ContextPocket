@@ -58,11 +58,12 @@ def normalise(text: str) -> str:
     return text.strip()
 
 
-def parse_pdf(path: Path) -> tuple[list[Block], int]:
+def parse_pdf(source: Path | bytes) -> tuple[list[Block], int]:
     import fitz  # PyMuPDF
 
     blocks: list[Block] = []
-    with fitz.open(path) as doc:
+    opened = fitz.open(stream=source, filetype="pdf") if isinstance(source, bytes) else fitz.open(source)
+    with opened as doc:
         page_count = doc.page_count
         for page_no, page in enumerate(doc, start=1):
             text = normalise(page.get_text("text"))
@@ -110,11 +111,16 @@ def parse_text(text: str) -> list[Block]:
     return [Block(text=body)] if body else []
 
 
-def parse_file(path: Path, file_type: str) -> tuple[list[Block], int]:
-    """Return (blocks, page_count)."""
+def parse_bytes(content: bytes, file_type: str) -> tuple[list[Block], int]:
+    """Return (blocks, page_count) straight from the uploaded bytes (no disk needed)."""
     if file_type == "pdf":
-        return parse_pdf(path)
-    raw = path.read_text(encoding="utf-8", errors="replace")
+        return parse_pdf(content)
+    raw = content.decode("utf-8", errors="replace")
     if file_type == "md":
         return parse_markdown(raw), 0
     return parse_text(raw), 0
+
+
+def parse_file(path: Path, file_type: str) -> tuple[list[Block], int]:
+    """Return (blocks, page_count) for a file on disk."""
+    return parse_bytes(path.read_bytes(), file_type)

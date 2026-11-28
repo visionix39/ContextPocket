@@ -4,7 +4,7 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import useSWR from "swr";
-import { ArrowLeft, GraduationCap } from "lucide-react";
+import { ArrowLeft, CalendarCheck, GraduationCap, Waypoints } from "lucide-react";
 import { api } from "@/lib/api";
 import { colorForSubject, styleFor } from "@/lib/colors";
 import { SubjectIcon } from "@/lib/subjectIcon";
@@ -18,6 +18,7 @@ function SubjectPageInner() {
   const subject = decodeURIComponent(params.name);
   const { data: docs } = useSWR("documents", () => api.documents());
   const { data: subjects } = useSWR("subjects", api.subjects);
+  const { data: review } = useSWR(`review-stats?subject=${encodeURIComponent(subject)}`, () => api.reviewStats(subject));
 
   const mine = (docs ?? []).filter((d) => d.subject === subject);
   const color = mine[0]?.color ?? colorForSubject(subject);
@@ -40,21 +41,58 @@ function SubjectPageInner() {
             <p className="mt-1 text-sm font-medium text-ink/70">
               {mine.length} {mine.length === 1 ? "file" : "files"} · {passages} passages
             </p>
-            <p className="mt-2 text-xs text-ink/60">A revision queue for this class arrives in the next milestone.</p>
+            <p className="mt-2 text-xs text-ink/60">
+              {!review
+                ? "…"
+                : review.total_concepts === 0
+                  ? "No concepts tracked yet — make a quiz to start."
+                  : review.due + review.weak > 0
+                    ? `${review.due + review.weak} to review today · ${review.weak} weak · ${review.total_concepts} concepts tracked`
+                    : `All caught up · ${review.total_concepts} concepts tracked`}
+            </p>
           </div>
+          <div className="ml-auto hidden items-center gap-2 sm:flex">
+            {review && review.total_concepts > 0 && (
+              <Link
+                href={`/map?subject=${encodeURIComponent(subject)}`}
+                className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2.5 text-sm font-semibold text-grape shadow-soft transition hover:bg-grape hover:text-white"
+                title="Concept map"
+              >
+                <Waypoints className="h-4 w-4" /> Map
+              </Link>
+            )}
+            {review && review.total_concepts > 0 && (
+              <Link
+                href={`/review?subject=${encodeURIComponent(subject)}`}
+                className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-grape shadow-soft transition hover:bg-grape hover:text-white"
+              >
+                <CalendarCheck className="h-4 w-4" /> Review{review.due + review.weak > 0 ? ` (${review.due + review.weak})` : ""}
+              </Link>
+            )}
+            <Link
+              href={`/study?subject=${encodeURIComponent(subject)}`}
+              className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-grape shadow-soft transition hover:bg-grape hover:text-white"
+            >
+              <GraduationCap className="h-4 w-4" /> Make a quiz
+            </Link>
+          </div>
+        </div>
+        <div className="mt-5 flex flex-wrap gap-2 sm:hidden">
+          {review && review.total_concepts > 0 && (
+            <Link
+              href={`/review?subject=${encodeURIComponent(subject)}`}
+              className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-grape shadow-soft"
+            >
+              <CalendarCheck className="h-4 w-4" /> Review
+            </Link>
+          )}
           <Link
             href={`/study?subject=${encodeURIComponent(subject)}`}
-            className="ml-auto hidden items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-grape shadow-soft transition hover:bg-grape hover:text-white sm:inline-flex"
+            className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-grape shadow-soft"
           >
             <GraduationCap className="h-4 w-4" /> Make a quiz
           </Link>
         </div>
-        <Link
-          href={`/study?subject=${encodeURIComponent(subject)}`}
-          className="mt-5 inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-grape shadow-soft sm:hidden"
-        >
-          <GraduationCap className="h-4 w-4" /> Make a quiz
-        </Link>
       </header>
 
       <section>

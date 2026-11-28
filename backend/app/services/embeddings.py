@@ -3,6 +3,11 @@
 * ``FastEmbedEmbedder`` (default): ONNX-runtime models via *fastembed*. No PyTorch
   needed, so it works on every platform including Intel macOS where recent torch
   wheels are unavailable.  Supports BGE / MiniLM / E5 families from Hugging Face.
+  Installed with the ``fastembed`` extra (``pip install -e ".[fastembed]"``).
+* ``Model2VecEmbedder`` (``CP_EMBEDDING_BACKEND=model2vec``): static token
+  embeddings from *model2vec* (``minishlab/potion-base-8M`` by default).  Pure numpy,
+  ~60 MB model, no onnxruntime: this is what fits in a serverless function.  Lower
+  retrieval quality than BGE; both are measured in the README.
 * ``SentenceTransformerEmbedder``: the classic torch-based backend
   (``pip install -e ".[torch]"`` then ``CP_EMBEDDING_BACKEND=sentence-transformers``).
 * ``HashEmbedder``: tiny deterministic bag-of-words projection used in tests and
@@ -15,6 +20,7 @@ Passages and queries are embedded through different methods because some models
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import threading
 from typing import Protocol
@@ -59,7 +65,13 @@ class HashEmbedder:
 
 class FastEmbedEmbedder:
     def __init__(self, model_name: str, cache_dir: str):
-        from fastembed import TextEmbedding
+        try:
+            from fastembed import TextEmbedding
+        except ImportError as exc:  # pragma: no cover - environment dependent
+            raise RuntimeError(
+                "fastembed is not installed. Run `uv pip install -e \".[fastembed]\"` in backend/, "
+                "or set CP_EMBEDDING_BACKEND=model2vec."
+            ) from exc
 
         self.name = model_name
         self._model = TextEmbedding(model_name=model_name, cache_dir=cache_dir)
@@ -76,6 +88,26 @@ class FastEmbedEmbedder:
 
     def encode_query(self, text: str) -> np.ndarray:
         return _normalise(np.stack(list(self._model.query_embed([text]))))[0]
+
+
+class Model2VecEmbedder:
+    def __init__(self, model_name: str, cache_dir: str):
+        # huggingface_hub reads HF_HOME at import time; keep the model cache under
+        # data_dir (and therefore under /tmp on a read-only serverless filesystem).
+        os.environ.setdefault("HF_HOME", cache_dir)
+        from model2vec import StaticModel
+
+        self.name = model_name
+        self._model = StaticModel.from_pretrained(model_name, force_download=False)
+        self.dim = int(self._model.dim)
+
+    def encode(self, texts: list[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, self.dim), dtype="float32")
+        return _normalise(self._model.encode(list(texts), use_multiprocessing=False))
+
+    def encode_query(self, text: str) -> np.ndarray:
+        return self.encode([text])[0]
 
 
 class SentenceTransformerEmbedder:
@@ -107,12 +139,15 @@ def get_embedder() -> Embedder:
     with _lock:
         if _embedder is None:
             s = get_settings()
+            model = s.resolved_embedding_model
             if s.embedding_backend == "hash":
                 _embedder = HashEmbedder()
+            elif s.embedding_backend == "model2vec":
+                _embedder = Model2VecEmbedder(model, str(s.models_dir))
             elif s.embedding_backend == "sentence-transformers":
-                _embedder = SentenceTransformerEmbedder(s.embedding_model)
+                _embedder = SentenceTransformerEmbedder(model)
             else:
-                _embedder = FastEmbedEmbedder(s.embedding_model, str(s.models_dir))
+                _embedder = FastEmbedEmbedder(model, str(s.models_dir))
     return _embedder
 
 

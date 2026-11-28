@@ -2,7 +2,7 @@
 
 Two generators share one output shape (``Draft``):
 
-* ``llm_drafts``   – asks Ollama for JSON items and validates them strictly: the
+* ``llm_drafts``   – asks the LLM for JSON items and validates them strictly: the
   schema must parse, an MCQ answer must be one of exactly four options, and the
   ``evidence`` quote must actually occur in the source chunk.  Anything that fails
   is dropped rather than shown to the student.
@@ -30,8 +30,9 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session, joinedload
 
 from ..models import Chunk, Document
-from .llm import OllamaClient, _STOPWORDS
+from .llm import LLMClient, _STOPWORDS
 from .search import search_chunks
+from .support import assess_many, assess_support
 
 KINDS = ("mcq", "short", "flashcard")
 
@@ -48,6 +49,8 @@ class Draft:
     explanation: str | None = None
     difficulty: int = 2
     generator: str = "rules"
+    support: str | None = None  # Milestone 4: supported | weak | unsupported
+    support_score: float | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -390,7 +393,7 @@ def _draft_from_candidate(c: Candidate, kind: str, pool: list[Candidate], rng: r
 
 
 # --------------------------------------------------------------------------- #
-# LLM generator (Ollama, JSON mode) with strict validation
+# LLM generator (OpenAI-compatible endpoint, JSON mode) with strict validation
 # --------------------------------------------------------------------------- #
 
 GENERATE_PROMPT = """You are ContextPocket, a study assistant. Write {n} practice items for a student revising
@@ -490,7 +493,7 @@ def validate_llm_item(item: _LLMItem, chunk: Chunk, kinds: list[str]) -> Draft |
     )
 
 
-def llm_drafts(client: OllamaClient, chunks: list[Chunk], *, kinds: list[str], count: int) -> list[Draft]:
+def llm_drafts(client: LLMClient, chunks: list[Chunk], *, kinds: list[str], count: int) -> list[Draft]:
     drafts: list[Draft] = []
     per_chunk = max(1, math.ceil(count / max(len(chunks), 1)))
     for chunk in chunks:
@@ -511,8 +514,14 @@ def llm_drafts(client: OllamaClient, chunks: list[Chunk], *, kinds: list[str], c
             continue
         for item in batch.items:
             d = validate_llm_item(item, chunk, kinds)
-            if d:
-                drafts.append(d)
+            if not d:
+                continue
+            # Milestone 4: a real quote is not enough; the quote has to back the answer.
+            sp = assess_support(answer=d.answer, evidence=d.evidence, chunk_text=chunk.text)
+            if sp.verdict == "unsupported":
+                continue
+            d.support, d.support_score = sp.verdict, sp.score
+            drafts.append(d)
     return drafts[:count]
 
 
@@ -533,7 +542,7 @@ def generate_drafts(
     """Return (drafts, generator, model). generator is 'llm', 'rules' or 'mixed'."""
     rng = random.Random(seed)
     kinds = [k for k in KINDS if k in kinds] or list(KINDS)
-    client = OllamaClient()
+    client = LLMClient()
     use_llm = client.is_available()
     n_chunks = max(3, math.ceil(count / 2)) if use_llm else max(6, count)
     chunks = select_chunks(db, subject=subject, document_ids=document_ids, topic=topic, n=n_chunks, rng=rng)
@@ -558,6 +567,9 @@ def generate_drafts(
             have.add((d.kind, _norm(d.concept)))
             if len(drafts) >= count:
                 break
+    pending = [d for d in drafts if d.support is None]
+    for d, sp in zip(pending, assess_many([(d.answer, d.evidence, d.chunk.text) for d in pending]), strict=True):
+        d.support, d.support_score = sp.verdict, sp.score
     gens = {d.generator for d in drafts}
     generator = "mixed" if len(gens) > 1 else (gens.pop() if gens else "rules")
     return drafts, generator, model

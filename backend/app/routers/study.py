@@ -12,6 +12,7 @@ from ..schemas import GenerateRequest, GradeRequest, GradeResponse, QuestionOut,
 from ..services.grading import grade
 from ..services.ingest import pick_color
 from ..services.questions import default_title, generate_drafts
+from ..services.revision import rebuild_all
 
 router = APIRouter(prefix="/study", tags=["study"])
 
@@ -21,7 +22,7 @@ def _question_out(q: Question) -> QuestionOut:
     return QuestionOut(
         id=q.id, set_id=q.set_id, chunk_id=q.chunk_id, kind=q.kind, prompt=q.prompt, options=q.options,
         answer=q.answer, explanation=q.explanation, concept=q.concept, difficulty=q.difficulty,
-        evidence=q.evidence, generator=q.generator,
+        evidence=q.evidence, generator=q.generator, support=q.support, support_score=q.support_score,
         source=SourceRef(
             document_id=d.id, document_title=d.title, subject=d.subject, color=d.color,
             page=q.chunk.page if q.chunk else None, heading=q.chunk.heading if q.chunk else None,
@@ -94,7 +95,7 @@ def create_set(body: GenerateRequest, db: Session = Depends(get_db)):
                 set_id=s.id, chunk_id=d.chunk.id, document_id=d.chunk.document_id, kind=d.kind, prompt=d.prompt,
                 options_json=json.dumps(d.options) if d.options else None, answer=d.answer,
                 explanation=d.explanation, concept=d.concept, difficulty=d.difficulty, evidence=d.evidence,
-                generator=d.generator,
+                generator=d.generator, support=d.support, support_score=d.support_score,
             )
         )
     db.commit()
@@ -131,6 +132,7 @@ def delete_set(set_id: int, db: Session = Depends(get_db)):
         raise HTTPException(404, "Question set not found")
     db.delete(s)
     db.commit()
+    rebuild_all(db)  # attempts on these questions are gone; replay what is left
     return None
 
 

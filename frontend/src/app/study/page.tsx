@@ -11,6 +11,7 @@ import { EmptyState } from "@/components/EmptyState";
 function StudyPageInner() {
   const params = useSearchParams();
   const initialSubject = params.get("subject") ?? undefined;
+  const initialTopic = params.get("topic") ?? undefined;
   const { data: sets } = useSWR("study-sets", () => api.studySets());
 
   return (
@@ -20,7 +21,7 @@ function StudyPageInner() {
         <p className="mt-1 text-ink-soft">Turn your notes into quizzes and flashcards. Every question shows exactly where it came from.</p>
       </header>
 
-      <GeneratorPanel key={initialSubject ?? "all"} initialSubject={initialSubject} />
+      <GeneratorPanel key={`${initialSubject ?? "all"}|${initialTopic ?? ""}`} initialSubject={initialSubject} initialTopic={initialTopic} />
 
       <section>
         <h2 className="mb-4 text-xl font-semibold text-ink">Your practice sets</h2>

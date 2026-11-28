@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import useSWR from "swr";
-import { BookMarked, GraduationCap, Layers3, Pencil, Sparkles, Upload } from "lucide-react";
+import { BookMarked, CalendarCheck, GraduationCap, Layers3, Pencil, Sparkles, Upload } from "lucide-react";
 import { api } from "@/lib/api";
 import { useProfile } from "@/lib/useProfile";
 import { HeroStudent } from "@/components/illustrations/HeroStudent";
@@ -18,8 +18,10 @@ export default function DashboardPage() {
   const { data: subjects } = useSWR("subjects", api.subjects);
   const { data: docs } = useSWR("documents", () => api.documents());
   const { data: health } = useSWR("health", api.health);
+  const { data: review } = useSWR("review-stats", () => api.reviewStats());
 
   const recent = (docs ?? []).slice(0, 4);
+  const todo = review ? review.weak + review.due : 0;
 
   return (
     <div className="space-y-10">
@@ -57,18 +59,39 @@ export default function DashboardPage() {
               )}
             </h1>
             <p className="mt-4 max-w-sm text-[15px] leading-relaxed text-ink-soft">
-              Quiz yourself on your own notes, search a class, or ask a question across everything you&apos;ve uploaded.
+              {todo > 0
+                ? `${todo} ${todo === 1 ? "concept needs" : "concepts need"} a look today${review && review.weak ? `, ${review.weak} of them weak` : ""}. A short review keeps them from slipping.`
+                : "Quiz yourself on your own notes, search a class, or ask a question across everything you've uploaded."}
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
-              <Link
-                href="/study"
-                className="inline-flex items-center gap-2 rounded-full bg-grape px-5 py-2.5 text-sm font-semibold text-white shadow-soft transition hover:bg-grape-dark"
-              >
-                <GraduationCap className="h-4 w-4" /> Quiz me
-              </Link>
+              {todo > 0 ? (
+                <>
+                  <Link
+                    href="/review"
+                    className="inline-flex items-center gap-2 rounded-full bg-grape px-5 py-2.5 text-sm font-semibold text-white shadow-soft transition hover:bg-grape-dark"
+                  >
+                    <CalendarCheck className="h-4 w-4" /> Review today ({todo})
+                  </Link>
+                  <Link
+                    href="/study"
+                    className="inline-flex items-center gap-2 rounded-full bg-grape-soft px-5 py-2.5 text-sm font-semibold text-grape transition hover:bg-lavender/60"
+                  >
+                    <GraduationCap className="h-4 w-4" /> Quiz me
+                  </Link>
+                </>
+              ) : (
+                <Link
+                  href="/study"
+                  className="inline-flex items-center gap-2 rounded-full bg-grape px-5 py-2.5 text-sm font-semibold text-white shadow-soft transition hover:bg-grape-dark"
+                >
+                  <GraduationCap className="h-4 w-4" /> Quiz me
+                </Link>
+              )}
               <Link
                 href="/ask"
-                className="inline-flex items-center gap-2 rounded-full bg-grape-soft px-5 py-2.5 text-sm font-semibold text-grape transition hover:bg-lavender/60"
+                className={`inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold transition ${
+                  todo > 0 ? "bg-white text-ink-soft shadow-soft hover:text-grape" : "bg-grape-soft text-grape hover:bg-lavender/60"
+                }`}
               >
                 <Sparkles className="h-4 w-4" /> Ask my notes
               </Link>
@@ -87,7 +110,7 @@ export default function DashboardPage() {
       </section>
 
       {/* stats */}
-      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <StatTile icon={BookMarked} label="Classes" value={subjects?.length ?? "–"} tone="lavender" />
         <StatTile icon={Upload} label="Files" value={health?.documents ?? "–"} tone="aqua" />
         <StatTile
@@ -104,15 +127,29 @@ export default function DashboardPage() {
           hint={health ? `${health.question_sets} ${health.question_sets === 1 ? "set" : "sets"}` : undefined}
           tone="mint"
         />
+        <Link href="/review" className="contents">
+          <StatTile
+            icon={CalendarCheck}
+            label="To review today"
+            value={review ? review.due + review.weak : "–"}
+            hint={review ? (review.weak ? `${review.weak} weak · ${review.streak_days}-day streak` : `${review.streak_days}-day streak`) : undefined}
+            tone={review && review.weak > 0 ? "coral" : "lavender"}
+          />
+        </Link>
       </section>
 
       {/* classes */}
       <section>
         <div className="mb-4 flex items-end justify-between">
           <h2 className="text-xl font-semibold text-ink">Your classes</h2>
-          <Link href="/library" className="text-sm font-semibold text-grape hover:underline">
-            Manage library →
-          </Link>
+          <div className="flex gap-4 text-sm font-semibold text-grape">
+            <Link href="/map" className="hover:underline">
+              Concept map →
+            </Link>
+            <Link href="/library" className="hover:underline">
+              Manage library →
+            </Link>
+          </div>
         </div>
         {subjects && subjects.length === 0 ? (
           <EmptyState

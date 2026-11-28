@@ -1,0 +1,8 @@
+# Keep the serverless bundle small: only the app, its entrypoint and the eval set ship.
+data
+.venv
+tests
+scripts
+__pycache__
+*.egg-info
+.pytest_cache

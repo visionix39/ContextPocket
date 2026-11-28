@@ -16,7 +16,7 @@ const KINDS: { kind: QuestionKind; label: string; icon: typeof ListChecks; tone:
 const COUNTS = [5, 10, 15, 20];
 const LOADING_LINES = ["Reading your notes…", "Finding the key ideas…", "Writing questions…", "Double-checking sources…"];
 
-export function GeneratorPanel({ initialSubject }: { initialSubject?: string }) {
+export function GeneratorPanel({ initialSubject, initialTopic }: { initialSubject?: string; initialTopic?: string }) {
   const router = useRouter();
   const { data: subjects } = useSWR("subjects", api.subjects);
   const { data: health } = useSWR("health", api.health);
@@ -25,7 +25,7 @@ export function GeneratorPanel({ initialSubject }: { initialSubject?: string }) 
   const [docId, setDocId] = useState<number | undefined>(undefined);
   const [kinds, setKinds] = useState<QuestionKind[]>(["mcq", "short", "flashcard"]);
   const [count, setCount] = useState(10);
-  const [topic, setTopic] = useState("");
+  const [topic, setTopic] = useState(initialTopic ?? "");
   const [loading, setLoading] = useState(false);
   const [line, setLine] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -75,8 +75,8 @@ export function GeneratorPanel({ initialSubject }: { initialSubject?: string }) 
               <Wand2 className="h-5 w-5 text-grape" /> Make a new practice set
             </h2>
             <p className="mt-1 text-sm text-ink-soft">
-              {health?.ollama_available
-                ? `Questions are written by your local LLM (${health.ollama_model}) and checked against your notes.`
+              {health?.llm_available
+                ? `Questions are written by ${health.llm_provider === "ollama" ? "your local LLM" : "the LLM"} (${health.llm_model}) and checked against your notes.`
                 : "Questions are built from the definitions and explanations in your own notes, so every one has a source."}
             </p>
           </div>

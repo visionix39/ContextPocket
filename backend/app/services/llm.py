@@ -1,12 +1,16 @@
-"""Optional local LLM via Ollama, with an extractive fallback.
+"""Optional LLM (any OpenAI-compatible endpoint; Ollama by default) with an
+extractive fallback.
 
-Milestone 1 only needs grounded answers with citations.  If Ollama is running
+Milestone 1 only needs grounded answers with citations.  If a model is reachable
 we ask it to answer *only* from the retrieved passages; if not, we return the
-best passages verbatim so the feature still works offline with zero setup.
+best sentences verbatim so the feature still works offline with zero setup.
 """
 from __future__ import annotations
 
 import re
+import threading
+import time
+from urllib.parse import urlparse
 
 import httpx
 
@@ -25,36 +29,90 @@ Question: {question}
 Answer:"""
 
 
-class OllamaClient:
+class LLMClient:
+    """Thin client for any OpenAI-compatible chat endpoint.
+
+    Locally that is Ollama (``http://localhost:11434/v1``, no key).  On a serverless
+    host it can be any provider with a free tier that speaks the same protocol
+    (``CP_LLM_BASE_URL`` + ``CP_LLM_API_KEY`` + ``CP_LLM_MODEL``).  Availability is
+    probed through ``GET /models`` and cached for a short while so a cold
+    serverless request does not pay for the probe twice.
+    """
+
+    _AVAIL_TTL_S = 30.0
+    _avail_cache: dict[str, tuple[float, bool]] = {}
+    _avail_lock = threading.Lock()
+
     def __init__(self) -> None:
         s = get_settings()
-        self.base_url = s.ollama_base_url.rstrip("/")
-        self.model = s.ollama_model
-        self.timeout = s.ollama_timeout_s
+        self.base_url = normalise_llm_base_url(s.llm_base_url)
+        self.api_key = s.llm_api_key or None
+        self.model = s.llm_model
+        self.timeout = s.llm_timeout_s
 
-    def is_available(self) -> bool:
+    @property
+    def provider(self) -> str:
+        host = urlparse(self.base_url).hostname or ""
+        if ":11434" in self.base_url or "ollama" in host:
+            return "ollama"
+        return host or "custom"
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+
+    def _probe(self) -> bool:
         try:
-            r = httpx.get(f"{self.base_url}/api/tags", timeout=1.5)
+            r = httpx.get(f"{self.base_url}/models", headers=self._headers(), timeout=3.0)
             if r.status_code != 200:
                 return False
-            names = {m.get("name", "") for m in r.json().get("models", [])}
-            # accept "llama3.2:3b" matching "llama3.2:3b" or bare "llama3.2"
-            return any(n == self.model or n.split(":")[0] == self.model.split(":")[0] for n in names)
-        except (httpx.HTTPError, ValueError):
+            names = {str(m.get("id", "")) for m in r.json().get("data", [])}
+        except (httpx.HTTPError, ValueError, AttributeError):
             return False
+        if not names:
+            return False
+        # accept "llama3.2:3b" matching "llama3.2:3b" or bare "llama3.2" (Ollama tags)
+        want = self.model.split(":")[0]
+        return any(n == self.model or n.split(":")[0] == want for n in names)
+
+    def is_available(self) -> bool:
+        key = f"{self.base_url}|{self.model}"
+        now = time.monotonic()
+        with self._avail_lock:
+            cached = self._avail_cache.get(key)
+            if cached and now - cached[0] < self._AVAIL_TTL_S:
+                return cached[1]
+        ok = self._probe()
+        with self._avail_lock:
+            self._avail_cache[key] = (now, ok)
+        return ok
+
+    @classmethod
+    def forget_availability(cls) -> None:  # for tests
+        with cls._avail_lock:
+            cls._avail_cache.clear()
 
     def generate(self, prompt: str, *, temperature: float = 0.2, json_mode: bool = False) -> str:
-        payload = {
+        payload: dict = {
             "model": self.model,
-            "prompt": prompt,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": temperature,
             "stream": False,
-            "options": {"temperature": temperature},
         }
         if json_mode:
-            payload["format"] = "json"
-        r = httpx.post(f"{self.base_url}/api/generate", json=payload, timeout=self.timeout)
+            payload["response_format"] = {"type": "json_object"}
+        r = httpx.post(f"{self.base_url}/chat/completions", json=payload, headers=self._headers(), timeout=self.timeout)
         r.raise_for_status()
-        return r.json().get("response", "").strip()
+        choices = r.json().get("choices") or []
+        content = (choices[0].get("message") or {}).get("content", "") if choices else ""
+        return (content or "").strip()
+
+
+def normalise_llm_base_url(url: str) -> str:
+    """Ollama is often configured as a bare ``http://host:11434``; add the ``/v1``."""
+    url = url.strip().rstrip("/")
+    if not urlparse(url).path.strip("/"):
+        url += "/v1"
+    return url
 
 
 def _format_passages(hits: list[SearchHit]) -> str:
@@ -131,7 +189,7 @@ def answer_question(question: str, hits: list[SearchHit]) -> tuple[str, str, str
             "extractive",
             None,
         )
-    client = OllamaClient()
+    client = LLMClient()
     if client.is_available():
         try:
             prompt = ANSWER_PROMPT.format(passages=_format_passages(hits), question=question)

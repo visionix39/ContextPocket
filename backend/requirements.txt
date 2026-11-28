@@ -1,0 +1,15 @@
+# Runtime dependencies for the serverless (Vercel) deployment.  Kept in sync with the
+# core "dependencies" list in pyproject.toml; the heavier ONNX embedder lives in the
+# optional "fastembed" extra and is used locally only.
+fastapi>=0.115
+uvicorn>=0.30
+sqlalchemy>=2.0
+pydantic>=2.7
+pydantic-settings>=2.3
+python-multipart>=0.0.9
+pymupdf>=1.24,<2
+model2vec>=0.5
+numpy>=1.26,<3
+httpx>=0.27
+psycopg[binary]>=3.1
+pgvector>=0.3

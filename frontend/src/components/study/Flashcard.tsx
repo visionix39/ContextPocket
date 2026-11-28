@@ -1,20 +1,51 @@
 "use client";
 
 import { useState } from "react";
-import { RotateCw, ThumbsDown, ThumbsUp } from "lucide-react";
-import type { Question } from "@/lib/api";
+import { Loader2, RotateCw, ThumbsDown, ThumbsUp, Zap } from "lucide-react";
+import { ApiError, api, type AttemptOut, type Confidence, type Verdict } from "@/lib/api";
+import { useElapsed } from "@/lib/useElapsed";
 import { styleFor } from "@/lib/colors";
+import type { CardProps } from "./McqCard";
+import { ReviewOutcome } from "./ReviewOutcome";
 import { SourcePeek } from "./SourcePeek";
 
-export function Flashcard({ q, onAnswer }: { q: Question; onAnswer: (verdict: "correct" | "missed", answer: string) => void }) {
+type Rating = { verdict: Verdict; confidence: Confidence; label: string; icon: typeof Zap; cls: string };
+
+/** Three self-ratings instead of two: "Knew it" is what lets the scheduler stretch the interval fastest. */
+const RATINGS: Rating[] = [
+  { verdict: "missed", confidence: 2, label: "Still learning", icon: ThumbsDown, cls: "bg-coral/25 text-rose-900 hover:bg-coral/40" },
+  { verdict: "correct", confidence: 2, label: "Got it", icon: ThumbsUp, cls: "bg-sunny/40 text-amber-900 hover:bg-sunny/60" },
+  { verdict: "correct", confidence: 3, label: "Knew it cold", icon: Zap, cls: "bg-mint/40 text-emerald-900 hover:bg-mint/60" },
+];
+
+export function Flashcard({ q, onAnswer }: CardProps) {
   const [flipped, setFlipped] = useState(false);
-  const [rated, setRated] = useState<"correct" | "missed" | null>(null);
+  const [rated, setRated] = useState<Rating | null>(null);
+  const [attempt, setAttempt] = useState<AttemptOut | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const elapsed = useElapsed();
   const s = styleFor(q.source.color);
 
-  const rate = (v: "correct" | "missed") => {
+  const rate = async (r: Rating) => {
     if (rated) return;
-    setRated(v);
-    onAnswer(v, v === "correct" ? "got it" : "still learning");
+    setRated(r);
+    setSaving(true);
+    try {
+      const a = await api.recordAttempt({
+        question_id: q.id,
+        verdict: r.verdict,
+        confidence: r.confidence,
+        time_ms: elapsed(),
+      });
+      setAttempt(a);
+      onAnswer(a.verdict, a);
+    } catch (err) {
+      setSaveError(err instanceof ApiError ? err.message : "backend offline");
+      onAnswer(r.verdict, null);
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -35,23 +66,30 @@ export function Flashcard({ q, onAnswer }: { q: Question; onAnswer: (verdict: "c
       </div>
 
       {flipped && !rated && (
-        <div className="animate-pop flex items-center justify-center gap-3">
-          <button
-            onClick={() => rate("missed")}
-            className="inline-flex items-center gap-2 rounded-full bg-coral/25 px-5 py-2.5 text-sm font-semibold text-rose-900 transition hover:bg-coral/40"
-          >
-            <ThumbsDown className="h-4 w-4" /> Still learning
-          </button>
-          <button
-            onClick={() => rate("correct")}
-            className="inline-flex items-center gap-2 rounded-full bg-mint/40 px-5 py-2.5 text-sm font-semibold text-emerald-900 transition hover:bg-mint/60"
-          >
-            <ThumbsUp className="h-4 w-4" /> Got it
-          </button>
+        <div className="animate-pop flex flex-wrap items-center justify-center gap-3">
+          {RATINGS.map((r) => {
+            const Icon = r.icon;
+            return (
+              <button
+                key={r.label}
+                onClick={() => rate(r)}
+                className={`inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold transition ${r.cls}`}
+              >
+                <Icon className="h-4 w-4" /> {r.label}
+              </button>
+            );
+          })}
         </div>
       )}
       {rated && (
-        <div className="animate-pop">
+        <div className="animate-pop space-y-3">
+          {saving ? (
+            <p className="inline-flex items-center gap-1.5 text-xs text-ink-soft">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" /> Updating your schedule…
+            </p>
+          ) : (
+            <ReviewOutcome a={attempt} saveError={saveError} />
+          )}
           <SourcePeek q={q} quote={q.answer !== q.evidence} />
         </div>
       )}
